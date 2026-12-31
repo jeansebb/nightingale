@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { SearchIcon, XIcon } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
+import type { PlaybackQueueEntry } from '@/bridge/playback-queue';
 import {
   requestPlaybackControl,
   type PlaybackControl,
@@ -44,8 +45,8 @@ const REMOTE_FILTERS: LibraryMenuFilters = {
   genre: null,
   playlist: null,
   query: null,
-  // Only analyzed songs can be queued, so don't offer the rest.
-  status: 'analyzed',
+  // Queuing an unanalyzed song triggers analysis, so search everything.
+  status: null,
   transcript_source: null,
   search: null,
   folder: null,
@@ -106,7 +107,18 @@ function RemoteSkipButtons({
  * list is the shared one, the transport mirrors the host HUD, and the settings
  * panel edits the host's live playback state.
  */
-function PlaybackControl({ entryCount }: { entryCount: number }) {
+function queuePlaybackDisabled(
+  entries: PlaybackQueueEntry[],
+  starting: boolean,
+  clearing: boolean,
+  statusReady: boolean,
+): boolean {
+  return (
+    starting || clearing || !statusReady || entries.length === 0 || !entries[0].song.is_analyzed
+  );
+}
+
+function PlaybackControl({ entries }: { entries: PlaybackQueueEntry[] }) {
   const queryClient = useQueryClient();
   const { data: status } = useQuery({ queryKey: PLAYBACK_STATUS, queryFn: loadPlaybackStatus });
   const { progress, options } = useRemotePlayback();
@@ -144,7 +156,7 @@ function PlaybackControl({ entryCount }: { entryCount: number }) {
   }, [queryClient]);
 
   if (status?.active !== true) {
-    const disabled = starting || clearing || entryCount === 0 || status === undefined;
+    const disabled = queuePlaybackDisabled(entries, starting, clearing, status !== undefined);
     return (
       <>
         <div className="flex gap-2">
@@ -153,7 +165,7 @@ function PlaybackControl({ entryCount }: { entryCount: number }) {
             large
             disabled={disabled}
             preparing={starting}
-            entries={entryCount}
+            entries={entries.length}
             clearing={clearing}
             onPlay={() => startQueue([])}
             onPlayMultiplayer={() => setMultiplayerOpen(true)}
@@ -339,7 +351,7 @@ export const RemoteQueuePage = () => {
       </div>
 
       <div className="shrink-0 border-t px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-        <PlaybackControl entryCount={entries.length} />
+        <PlaybackControl entries={entries} />
       </div>
     </div>
   );

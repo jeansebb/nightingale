@@ -23,7 +23,12 @@ import type { Song } from '@/types/Song';
 
 export function usePlaybackQueueQuery() {
   const queryClient = useQueryClient();
-  const query = useQuery({ queryKey: PLAYBACK_QUEUE, queryFn: loadPlaybackQueue });
+  const query = useQuery({
+    queryKey: PLAYBACK_QUEUE,
+    queryFn: loadPlaybackQueue,
+    refetchInterval: (entries) =>
+      (entries ?? []).some((entry) => !entry.song.is_analyzed) ? 2500 : false,
+  });
 
   useEffect(() => {
     let cancelled = false;
@@ -181,6 +186,10 @@ export function useStartNextPlaybackQueueSong(entries: PlaybackQueueEntry[]) {
   const playNext = useCallback(
     (players: PlaybackPlayer[] = []) => {
       if (entries.length === 0 || isLoading) {
+        return;
+      }
+      if (!entries[0].song.is_analyzed) {
+        toast.info(t('playbackQueue.queueSidebar.preparingPlayback'));
         return;
       }
       const target = reserveTarget();

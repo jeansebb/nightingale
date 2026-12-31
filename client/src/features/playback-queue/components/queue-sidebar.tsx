@@ -22,10 +22,10 @@ type QueueSidebarProps = {
 };
 
 const queuePlaybackDisabled = (
-  entryCount: number,
+  entries: PlaybackQueueEntry[],
   preparing: boolean,
   clearing: boolean,
-): boolean => entryCount === 0 || preparing || clearing;
+): boolean => entries.length === 0 || !entries[0].song.is_analyzed || preparing || clearing;
 
 export function QueueSidebar({ entries, onClose }: QueueSidebarProps) {
   const { isPreparing, playNext } = useStartNextPlaybackQueueSong(entries);
@@ -34,8 +34,7 @@ export function QueueSidebar({ entries, onClose }: QueueSidebarProps) {
   const { mutate: clear, isLoading: clearing } = useClearPlaybackQueue();
   const { detailsRef, closeDetails } = useSongDetailsNav(onClose);
   const [multiplayerOpen, setMultiplayerOpen] = useState(false);
-  const playbackDisabled =
-    queuePlaybackDisabled(entries.length, isPreparing, clearing) || reordering;
+  const playbackDisabled = queuePlaybackDisabled(entries, isPreparing, clearing) || reordering;
 
   return (
     <aside

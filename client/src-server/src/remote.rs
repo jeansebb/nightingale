@@ -16,6 +16,7 @@ pub(crate) const COOKIE: &str = "nightingale_remote";
 /// other command, and the self-hosted server rejects them outright here.
 pub(crate) const REMOTE_COMMANDS: &[&str] = &[
     "load_playback_queue",
+    "load_analysis_queue",
     "add_playback_queue_entry",
     "move_playback_queue_entry",
     "remove_playback_queue_entry",

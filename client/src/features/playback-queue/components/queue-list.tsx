@@ -16,13 +16,16 @@ import {
   verticalListSortingStrategy,
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { GripVerticalIcon, Trash2Icon } from 'lucide-react';
+import { GripVerticalIcon, LoaderCircleIcon, Trash2Icon } from 'lucide-react';
 
 import type { PlaybackQueueEntry } from '@/bridge/playback-queue';
 import { AlbumArt } from '@/features/library/components/song/album-art';
+import { getSongStatusInfo } from '@/features/library/components/song/song-status';
+import { useAnalysisQueue } from '@/features/library/queries/use-songs';
 import { t } from '@/i18n';
 import { Button } from '@/shared/components/ui/button';
 import { cn } from '@/shared/utils/cn';
+import type { QueuedStatus } from '@/types/QueuedStatus';
 
 type QueueListProps = {
   entries: PlaybackQueueEntry[];
@@ -40,11 +43,39 @@ type QueueItemProps = {
   entry: PlaybackQueueEntry;
   index: number;
   disabled: boolean;
+  queueStatus?: QueuedStatus;
   onRemove: (id: string) => void;
   dragFromRow: boolean;
 };
 
-function QueueItem({ entry, index, disabled, onRemove, dragFromRow }: QueueItemProps) {
+function QueueAnalysisStatus({
+  entry,
+  queueStatus,
+}: {
+  entry: PlaybackQueueEntry;
+  queueStatus?: QueuedStatus;
+}) {
+  if (entry.song.is_analyzed) {
+    return null;
+  }
+  const analysis = getSongStatusInfo(false, queueStatus ?? 'Queued');
+  return (
+    <p
+      className={cn(
+        'flex items-center gap-1 truncate text-xs',
+        analysis.variant === 'destructive' ? 'text-destructive' : 'text-muted-foreground',
+      )}
+      title={analysis.failureMessage ?? analysis.label}
+    >
+      {analysis.isAnalyzing === true ? (
+        <LoaderCircleIcon className="size-3 shrink-0 animate-spin" />
+      ) : null}
+      <span className="truncate">{analysis.failureMessage ?? analysis.label}</span>
+    </p>
+  );
+}
+
+function QueueItem({ entry, index, disabled, queueStatus, onRemove, dragFromRow }: QueueItemProps) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: entry.id,
     disabled,
@@ -94,6 +125,7 @@ function QueueItem({ entry, index, disabled, onRemove, dragFromRow }: QueueItemP
           ) : null}
         </div>
         <p className="truncate text-xs text-muted-foreground">{entry.song.artist || '—'}</p>
+        <QueueAnalysisStatus entry={entry} queueStatus={queueStatus} />
       </div>
       <Button
         variant="ghost"
@@ -115,6 +147,7 @@ export function QueueList({
   onRemove,
   dragFromRow = false,
 }: QueueListProps) {
+  const { data: analysisQueue } = useAnalysisQueue();
   const pointerSensor = useSensor(PointerSensor, { activationConstraint: { distance: 6 } });
   const mouseSensor = useSensor(MouseSensor, { activationConstraint: { distance: 6 } });
   // A short hold keeps a row drag from fighting the page scroll on touch.
@@ -159,6 +192,7 @@ export function QueueList({
               entry={entry}
               index={index}
               disabled={disabled}
+              queueStatus={analysisQueue?.entries[entry.song.file_hash]}
               onRemove={onRemove}
               dragFromRow={dragFromRow}
             />

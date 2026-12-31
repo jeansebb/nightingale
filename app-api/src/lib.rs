@@ -456,6 +456,17 @@ pub async fn dispatch(state: CommandState, name: &str, payload: Value) -> CmdRes
                     args.add_to_front,
                 )
                 .map_err(ApiError::bad_request)?;
+            let pending = entries
+                .iter()
+                .rev()
+                .find(|entry| entry.song.file_hash == args.file_hash)
+                .is_some_and(|entry| !entry.song.is_analyzed);
+            if pending {
+                app_core::enqueue(SongTarget::Hashes {
+                    hashes: vec![args.file_hash.clone()],
+                })
+                .map_err(ApiError::internal)?;
+            }
             events.emit("playback-queue-changed", &entries);
             Ok(serde_json::to_value(entries).map_err(serde_err)?)
         }

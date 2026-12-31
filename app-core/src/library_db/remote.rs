@@ -13,6 +13,25 @@ use super::schema::songs;
 use super::songs::update_song_fields;
 use super::sql_functions::json_extract_text;
 
+/// Find a remote song after analysis re-keys it from its placeholder hash to
+/// the content hash. `source_id` + `origin.item_id` stay stable across rekey.
+pub(crate) fn load_song_by_source_item(
+    source_id: &str,
+    item_id: &str,
+) -> Result<Option<Song>, NightingaleError> {
+    with_conn(|conn| {
+        let payload = songs::table
+            .filter(songs::source_id.eq(source_id))
+            .filter(json_extract_text(songs::payload, "$.origin.item_id").eq(item_id))
+            .select(songs::payload)
+            .first::<String>(conn)
+            .optional()?;
+        payload
+            .map(|payload| serde_json::from_str(&payload).map_err(NightingaleError::from))
+            .transpose()
+    })
+}
+
 pub(crate) fn load_remote_item_ids(
     source_id: &str,
     kind: &str,

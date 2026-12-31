@@ -2,6 +2,8 @@
 
 import re
 
+import numpy as np
+
 import cjk
 from audio import ALIGNMENT_SAMPLE_RATE, detect_vocal_region, highpass_filter, normalize_rms
 from gpu import gpu_model, hard_free_gpu
@@ -109,6 +111,7 @@ def _build_result_from_raw_segments(
         print(f"[nightingale:LOG] Seg {i}: [{seg.get('start',0):.1f}-{seg.get('end',0):.1f}] ({duration:.1f}s, {words}w, {wps:.1f}w/s) {seg.get('text','')[:80]}", flush=True)
 
     raw_segments = _filter_hallucinations(raw_segments, duration_secs)
+    raw_segments = _trim_segment_silence(raw_segments, full_audio)
 
     progress(75, f"Language: {language}")
     if not raw_segments:
@@ -150,6 +153,7 @@ def _whisper_asr_options(beam_size: int) -> tuple[dict, dict]:
     """Returns (asr_options, no_vad_asr) used by the WhisperX path."""
     asr_options = {
         "beam_size": beam_size,
+        "without_timestamps": False,
         "initial_prompt": (
             "Everything before and including GO is INSTRUCTIONS. DON'T INCLUDE IN TRANSCRIPT. "
             "Song Lyrics transcript. Split lines with punctuation. "
@@ -159,6 +163,7 @@ def _whisper_asr_options(beam_size: int) -> tuple[dict, dict]:
     }
     no_vad_asr = {
         "beam_size": beam_size,
+        "without_timestamps": False,
         "initial_prompt": asr_options["initial_prompt"],
         "temperatures": [0],
         "condition_on_previous_text": False,
@@ -206,18 +211,26 @@ def _transcribe_whisper(
         print(f"[nightingale:LOG] Model ready for lang={language}", flush=True)
 
         progress(60, "Transcribing vocals...")
-        result = model.transcribe(
+        # Use faster-whisper directly with its Silero VAD. WhisperX's batched
+        # wrapper drops/turns repeated chorus chunks into hallucinations (it
+        # decodes text-only or pads short VAD chunks as raw zero audio).
+        transcribe_options = dict(no_vad_asr)
+        transcribe_options["temperature"] = transcribe_options.pop("temperatures")
+        raw_segments = []
+        segments, _info = model.model.transcribe(
             audio,
-            batch_size=batch_size,
             task="transcribe",
             language=language,
-            chunk_size=30,
+            vad_filter=True,
+            **transcribe_options,
         )
-
-    raw_segments = result.get("segments", [])
-    for seg in raw_segments:
-        seg["start"] = round(seg.get("start", 0) + vocal_start, 3)
-        seg["end"] = round(seg.get("end", 0) + vocal_start, 3)
+        for seg in segments:
+            raw_segments.append({
+                "start": round(seg.start + vocal_start, 3),
+                "end": round(seg.end + vocal_start, 3),
+                "text": seg.text,
+                "avg_logprob": getattr(seg, "avg_logprob", 0.0),
+            })
 
     return raw_segments, language
 
@@ -314,6 +327,61 @@ def _filter_hallucinations(raw_segments: list[dict], duration_secs: float) -> li
     print(f"[nightingale:LOG] Coverage: {covered:.1f}s / {duration_secs:.1f}s ({covered/duration_secs*100:.0f}%)", flush=True)
 
     return good_segments
+
+
+def _trim_segment_silence(raw_segments: list[dict], audio, sr: int = ALIGNMENT_SAMPLE_RATE) -> list[dict]:
+    """Tighten each ASR segment to the active vocal region inside it.
+
+    Whisper timestamps can include a long silent lead when a segment follows a
+    VAD gap. Forced alignment then places all words at the segment start;
+    trimming silence first keeps word timestamps accurate.
+    """
+    frame = max(1, int(sr * 0.02))
+    trimmed = 0
+    for seg in raw_segments:
+        start = max(0.0, float(seg.get("start", 0.0)))
+        end = min(len(audio) / sr, float(seg.get("end", start)))
+        if end - start < 0.1:
+            continue
+        chunk = audio[int(start * sr):int(end * sr)]
+        frames = chunk.size // frame
+        if frames <= 0:
+            continue
+        rms = np.sqrt(
+            np.mean(chunk[: frames * frame].reshape(frames, frame).astype(np.float64) ** 2, axis=1)
+        )
+        peak = float(rms.max())
+        if peak <= 1e-5:
+            continue
+        active = rms >= max(peak * 0.05, 0.0005)
+        if not active.any():
+            continue
+        runs: list[tuple[int, int]] = []
+        idx = 0
+        while idx < frames:
+            if not active[idx]:
+                idx += 1
+                continue
+            end_idx = idx + 1
+            while end_idx < frames and active[end_idx]:
+                end_idx += 1
+            if runs and idx - runs[-1][1] <= 250:  # bridge pauses shorter than 5s
+                runs[-1] = (runs[-1][0], end_idx)
+            else:
+                runs.append((idx, end_idx))
+            idx = end_idx
+        # A timestamp may start on the decay tail of the previous vocal chunk and
+        # span a long silence before its own speech; keep the dominant block.
+        best = max(runs, key=lambda run: float(np.sum(rms[run[0]:run[1]] ** 2)))
+        new_start = max(start, start + best[0] * 0.02 - 0.08)
+        new_end = min(end, start + best[1] * 0.02 + 0.08)
+        if new_start - start > 0.25 or end - new_end > 0.25:
+            trimmed += 1
+            seg["start"] = round(new_start, 3)
+            seg["end"] = round(new_end, 3)
+    if trimmed:
+        print(f"[nightingale:LOG] Trimmed silence from {trimmed} segment(s)", flush=True)
+    return raw_segments
 
 
 def _align_and_build(raw_segments: list[dict], audio, language: str, device: str, pre_align_cleanup=None) -> dict:

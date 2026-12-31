@@ -24,6 +24,10 @@ HALLUCINATION_PHRASES = [
     "all rights reserved",
     "subtitles by",
     "captions by",
+    "sous-titrage",
+    "sous-titres",
+    "sous titres",
+    "st' 501",
 ]
 
 ATTRIBUTION_WORDS = {
@@ -42,6 +46,25 @@ ATTRIBUTION_WORDS = {
     "transcribed", "transcript", "transcription",
     "editor", "translator", "proofreader",
 }
+
+
+def strip_hallucination_phrases(seg: dict) -> dict:
+    """Trim a hallucination credit appended to real lyrics, keeping the lyric prefix."""
+    text = seg.get("text", "").strip()
+    if not text:
+        return seg
+
+    lower = text.lower()
+    cut = len(text)
+    for phrase in HALLUCINATION_PHRASES:
+        index = lower.find(phrase)
+        if index != -1:
+            cut = min(cut, index)
+    if cut == len(text):
+        return seg
+
+    cleaned = text[:cut].strip()
+    return {**seg, "text": cleaned}
 
 
 def is_hallucination(seg: dict) -> bool:

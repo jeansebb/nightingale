@@ -5,7 +5,7 @@ import re
 import cjk
 from audio import ALIGNMENT_SAMPLE_RATE, detect_vocal_region, highpass_filter, normalize_rms
 from gpu import gpu_model, hard_free_gpu
-from hallucination import is_hallucination, remove_hallucinated_words
+from hallucination import is_hallucination, remove_hallucinated_words, strip_hallucination_phrases
 from language import detect_language_multiwindow
 from whisper_compat import progress, align_with_fallback, get_align_backend, load_whisper_model
 
@@ -291,9 +291,16 @@ def _filter_hallucinations(raw_segments: list[dict], duration_secs: float) -> li
     """Remove hallucinated segments and log coverage."""
     good_segments = []
     hallucinated = []
-    for seg in raw_segments:
+    for raw_seg in raw_segments:
+        seg = strip_hallucination_phrases(raw_seg)
+        if seg.get("text") != raw_seg.get("text"):
+            print(
+                f"[nightingale:LOG] Stripped hallucination phrase [{raw_seg.get('start', 0):.1f}-{raw_seg.get('end', 0):.1f}]: "
+                f"{raw_seg.get('text', '')[:80]}",
+                flush=True,
+            )
         if is_hallucination(seg):
-            hallucinated.append(seg)
+            hallucinated.append(raw_seg)
         else:
             good_segments.append(seg)
 

@@ -29,6 +29,8 @@ use crate::source::StreamResponse;
 
 const API_VERSION: &str = "1.16.1";
 const CLIENT_NAME: &str = "Nightingale";
+const MAX_RETRIES: u32 = 6;
+const RETRY_BASE_MS: u64 = 500;
 
 /// Credentials needed to derive the per-request auth params. Cloning is cheap
 /// — both fields are `Arc<str>` — so each `SubsonicClient` keeps its own copy.
@@ -145,6 +147,36 @@ impl SubsonicClient {
         req
     }
 
+    /// Execute one Subsonic request, retrying short transient failures such as
+    /// the proxy's 429 rate-limit answer with exponential backoff.
+    fn call_with_retry(
+        &self,
+        stage: &'static str,
+        mut build: impl FnMut() -> ureq::RequestBuilder<ureq::typestate::WithoutBody>,
+    ) -> Result<ureq::http::Response<ureq::Body>, NightingaleError> {
+        let mut attempt = 0u32;
+        loop {
+            match build().call() {
+                Ok(resp) => return Ok(resp),
+                Err(error) => {
+                    let retryable = matches!(
+                        &error,
+                        ureq::Error::StatusCode(code) if matches!(*code, 429 | 502 | 503 | 504)
+                    );
+                    if !retryable || attempt >= MAX_RETRIES {
+                        return Err(NightingaleError::navidrome(stage, error));
+                    }
+                    attempt += 1;
+                    let delay_ms = RETRY_BASE_MS.saturating_mul(1u64 << (attempt - 1).min(4));
+                    tracing::warn!(
+                        "[navidrome] {stage} transient failure (rate limit/upstream); retry {attempt}/{MAX_RETRIES} in {delay_ms}ms"
+                    );
+                    std::thread::sleep(Duration::from_millis(delay_ms));
+                }
+            }
+        }
+    }
+
     /// Call a JSON endpoint and unwrap the `subsonic-response` envelope.
     /// Server-reported failures (`status: "failed"`) surface as
     /// `NightingaleError::Navidrome`; transport / parse errors do the same.
@@ -154,10 +186,7 @@ impl SubsonicClient {
         path: &str,
         query: &[(&str, &str)],
     ) -> Result<T, NightingaleError> {
-        let resp = self
-            .authed_get(path, query)
-            .call()
-            .map_err(|e| NightingaleError::navidrome(stage, e))?;
+        let resp = self.call_with_retry(stage, || self.authed_get(path, query))?;
         let envelope: Envelope<T> = resp
             .into_body()
             .read_json()
@@ -171,10 +200,7 @@ impl SubsonicClient {
         path: &str,
         query: &[(&str, &str)],
     ) -> Result<Vec<u8>, NightingaleError> {
-        let resp = self
-            .authed_get(path, query)
-            .call()
-            .map_err(|e| NightingaleError::navidrome(stage, e))?;
+        let resp = self.call_with_retry(stage, || self.authed_get(path, query))?;
         let mut body = resp.into_body();
         let mut reader = body.as_reader();
         let mut bytes = Vec::new();
@@ -194,10 +220,7 @@ impl SubsonicClient {
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let resp = self
-            .authed_get(path, query)
-            .call()
-            .map_err(|e| NightingaleError::navidrome(stage, e))?;
+        let resp = self.call_with_retry(stage, || self.authed_get(path, query))?;
         let tmp = dest.with_extension("part");
         {
             let mut body = resp.into_body();
@@ -221,13 +244,13 @@ impl SubsonicClient {
         query: &[(&str, &str)],
         range: Option<&str>,
     ) -> Result<StreamResponse, NightingaleError> {
-        let mut req = self.authed_get(path, query);
-        if let Some(r) = range {
-            req = req.header("Range", r);
-        }
-        let resp = req
-            .call()
-            .map_err(|e| NightingaleError::navidrome(stage, e))?;
+        let resp = self.call_with_retry(stage, || {
+            let mut req = self.authed_get(path, query);
+            if let Some(r) = range {
+                req = req.header("Range", r);
+            }
+            req
+        })?;
 
         let status = resp.status().as_u16();
         let pick = |h: &str| -> Option<String> {
